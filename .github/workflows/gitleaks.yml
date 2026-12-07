@@ -20,29 +20,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
-      - name: Install Gitleaks
+      - name: Run Gitleaks (pinned image)
         run: |
-          set -euo pipefail
-          GV='8.21.2'
-          GA='gitleaks_${GV}_linux_x64.tar.gz'
-          GS='5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba'
-          GP='${RUNNER_TEMP}/${GA}'
-          ok=0
-          for i in 1 2 3 4 5 6; do
-            if curl --fail --location --silent --show-error --connect-timeout 15 --max-time 240 -o ${GP} https://github.com/gitleaks/gitleaks/releases/download/v${GV}/${GA}; then
-              ok=1
-              break
-            fi
-            sleep 15
-          done
-          test ${ok} = 1
-          printf '%s  %s\n' ${GS} ${GP} | sha256sum --check --strict
-          tar -xzf ${GP} -C ${RUNNER_TEMP} gitleaks
-          sudo install -m 0755 ${RUNNER_TEMP}/gitleaks /usr/local/bin/gitleaks
-          test $(gitleaks version) = ${GV}
-      - name: Run Gitleaks
-        run: gitleaks detect --source . --redact --exit-code 1
-          --report-format json --report-path gitleaks-report.json
+          docker pull ghcr.io/gitleaks/gitleaks:v8.21.2
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 detect --source /repo --redact --exit-code 1 --report-format json --report-path /repo/gitleaks-report.json
       - name: Upload Gitleaks report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
