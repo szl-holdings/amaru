@@ -1,0 +1,45 @@
+
+name: Secret Scan (Gitleaks)
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Install Gitleaks
+        run: |
+          set -euo pipefail
+          GV='8.21.2'
+          GA='gitleaks_${GV}_linux_x64.tar.gz'
+          GS='5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba'
+          GP='${RUNNER_TEMP}/${GA}'
+          curl --fail --location --silent --show-error --retry 3 -o ${GP}             https://github.com/gitleaks/gitleaks/releases/download/v${GV}/${GA}
+          printf '%s  %s
+' ${GS} ${GP} | sha256sum --check --strict
+          tar -xzf ${GP} -C ${RUNNER_TEMP} gitleaks
+          sudo install -m 0755 ${RUNNER_TEMP}/gitleaks /usr/local/bin/gitleaks
+          test $(gitleaks version) = ${GV}
+      - name: Run Gitleaks
+        run: gitleaks detect --source . --redact --exit-code 1
+          --report-format json --report-path gitleaks-report.json
+      - name: Upload Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gitleaks-report
+          path: gitleaks-report.json
+          if-no-files-found: ignore
