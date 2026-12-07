@@ -27,7 +27,15 @@ jobs:
           GA='gitleaks_${GV}_linux_x64.tar.gz'
           GS='5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba'
           GP='${RUNNER_TEMP}/${GA}'
-          curl --fail --location --silent --show-error --retry 3 -o ${GP} https://github.com/gitleaks/gitleaks/releases/download/v${GV}/${GA}
+          ok=0
+          for i in 1 2 3 4 5 6; do
+            if curl --fail --location --silent --show-error -o ${GP} https://github.com/gitleaks/gitleaks/releases/download/v${GV}/${GA}; then
+              ok=1
+              break
+            fi
+            sleep 15
+          done
+          test ${ok} = 1
           printf '%s  %s\n' ${GS} ${GP} | sha256sum --check --strict
           tar -xzf ${GP} -C ${RUNNER_TEMP} gitleaks
           sudo install -m 0755 ${RUNNER_TEMP}/gitleaks /usr/local/bin/gitleaks
