@@ -14,7 +14,7 @@ and this repository is a new, separately owned rebuild - not a restoration.
 - Fail-closed OTLP endpoint policy: span export is admitted only to loopback or
   cluster-local (`*.svc`, `*.svc.cluster.local`) destinations configured via
   `SZL_OTLP_ENDPOINT`. No other egress exists in this service.
-- Stdlib only. No third-party runtime dependencies.
+- Stdlib plus pinned `cryptography==50.0.2` and vendored `szl_dsse` receipt-signing modules.
 
 ## Configuration
 
@@ -35,3 +35,10 @@ Pushes to protected main run `.github/workflows/ghcr-build-push.yml`, which
 builds the root Dockerfile, pushes by immutable digest to
 `ghcr.io/szl-holdings/amaru`, and keyless-signs it with the exact workflow
 identity the szl-build-env supply-chain gate verifies.
+
+## Khipu receipt-signing contract (added 2026-12-12)
+
+- `GET /healthz` behavior is unchanged.
+- `GET /khipu/pubkey` returns the active PEM public key as 200 `text/plain`, or a generic 503 when unavailable.
+- `GET /metrics` returns Prometheus text counters.
+- `POST /khipu/sign` and `POST /khipu/verify` require exactly one ASCII-decimal `Content-Length`, reject `Transfer-Encoding`, cap request bodies at 16 KiB, and reject duplicate JSON keys and non-finite constants. Sign returns a DSSE envelope signed with the runtime persistent key; verify returns `{"verified": bool}`. Both return honest 503s when the crypto stack is unavailable; healthz is unaffected.

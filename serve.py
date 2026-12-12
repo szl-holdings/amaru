@@ -29,6 +29,31 @@ SCHEMA = "szl.organ.healthz/v2"
 TRACEPARENT = re.compile(r"00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})")
 MAX_EXPORT_SECONDS = 2.0
 
+import base64
+import socket
+from threading import BoundedSemaphore, Lock
+
+try:
+    import szl_dsse
+except Exception:
+    szl_dsse = None
+
+_COUNTERS = {
+    "sign_total": 0,
+    "verify_total": 0,
+    "verify_verified_total": 0,
+    "http_requests_total": 0,
+}
+_COUNTERS_LOCK = Lock()
+_REQUEST_SLOTS = BoundedSemaphore(64)
+_PROCESS_START = time.time()
+
+
+def _bump(key):
+    with _COUNTERS_LOCK:
+        _COUNTERS[key] += 1
+
+
 
 def _otlp_endpoint(raw):
     """Admit only loopback or cluster-local DNS OTLP endpoints. Fail closed."""
@@ -139,46 +164,206 @@ class Handler(BaseHTTPRequestHandler):
         self._respond(code, body)
 
     def do_GET(self):
-        if self.path != "/healthz":
-            self._reject(404, "route_not_found")
+        _bump("http_requests_total")
+        if not _REQUEST_SLOTS.acquire(blocking=False):
+            self.close_connection = True
+            self._reject(503, "request_capacity_exhausted")
             return
-        headers = self.headers.get_all("traceparent", [])
-        if not headers:
-            # Plain health poll is reachability, not evidence of trace continuity.
+        try:
+            def respond_text(value):
+                body = value.encode("utf-8") if isinstance(value, str) else bytes(value)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            if self.path == "/khipu/pubkey":
+                try:
+                    public_key = szl_dsse.active_public_key_pem()
+                except Exception:
+                    public_key = None
+                if not isinstance(public_key, (str, bytes)) or not public_key:
+                    self._reject(503, "pubkey_unavailable")
+                    return
+                respond_text(public_key)
+                return
+            if self.path == "/metrics":
+                with _COUNTERS_LOCK:
+                    counters = dict(_COUNTERS)
+                lines = [
+                    "# TYPE szl_build_info gauge",
+                    'szl_build_info{organ="%s"} 1' % ORGAN,
+                    "# TYPE szl_process_start_time_seconds gauge",
+                    "szl_process_start_time_seconds %r" % _PROCESS_START,
+                    "# TYPE szl_khipu_sign_total counter",
+                    "szl_khipu_sign_total %d" % counters["sign_total"],
+                    "# TYPE szl_khipu_verify_total counter",
+                    "szl_khipu_verify_total %d" % counters["verify_total"],
+                    "# TYPE szl_khipu_verify_verified_total counter",
+                    "szl_khipu_verify_verified_total %d" % counters["verify_verified_total"],
+                    "# TYPE szl_http_requests_total counter",
+                    "szl_http_requests_total %d" % counters["http_requests_total"],
+                ]
+                respond_text("\n".join(lines) + "\n")
+                return
+            if self.path != "/healthz":
+                self._reject(404, "route_not_found")
+                return
+            headers = self.headers.get_all("traceparent", [])
+            if not headers:
+                # Plain health poll is reachability, not evidence of trace continuity.
+                body = json.dumps({"schema": SCHEMA, "organ": ORGAN, "status": "ok",
+                                   "trace_context": False}).encode("utf-8")
+                self._respond(200, body)
+                return
+            if len(headers) != 1:
+                self._reject(400, "traceparent_invalid")
+                return
+            header = headers[0]
+            match = TRACEPARENT.fullmatch(header)
+            if (not match
+                or match.group(1) == "0" * 32
+                or match.group(2) == "0" * 16
+                or not (int(match.group(3), 16) & 1)):
+                self._reject(400, "traceparent_invalid")
+                return
+            trace_id, parent_span_id = match.group(1), match.group(2)
+            span_id = secrets.token_hex(8)
+            if len(span_id) != 16 or span_id == "0" * 16:
+                self._reject(503, "trace_span_unavailable")
+                return
+            started = time.time_ns()
+            # The served request's real measured duration must be positive.
+            ended = max(started + 1, time.time_ns())
+            error = export_span(trace_id, span_id, parent_span_id, started, ended)
+            if error is not None:
+                # Fail closed: a 200 plus an echoed traceparent cannot imply export.
+                self._reject(503, "trace_export_unavailable")
+                return
             body = json.dumps({"schema": SCHEMA, "organ": ORGAN, "status": "ok",
-                               "trace_context": False}).encode("utf-8")
-            self._respond(200, body)
-            return
-        if len(headers) != 1:
-            self._reject(400, "traceparent_invalid")
-            return
-        header = headers[0]
-        match = TRACEPARENT.fullmatch(header)
-        if (not match
-            or match.group(1) == "0" * 32
-            or match.group(2) == "0" * 16
-            or not (int(match.group(3), 16) & 1)):
-            self._reject(400, "traceparent_invalid")
-            return
-        trace_id, parent_span_id = match.group(1), match.group(2)
-        span_id = secrets.token_hex(8)
-        if len(span_id) != 16 or span_id == "0" * 16:
-            self._reject(503, "trace_span_unavailable")
-            return
-        started = time.time_ns()
-        # The served request's real measured duration must be positive.
-        ended = max(started + 1, time.time_ns())
-        error = export_span(trace_id, span_id, parent_span_id, started, ended)
-        if error is not None:
-            # Fail closed: a 200 plus an echoed traceparent cannot imply export.
-            self._reject(503, "trace_export_unavailable")
-            return
-        body = json.dumps({"schema": SCHEMA, "organ": ORGAN, "status": "ok",
-                           "trace_context": True, "span_exported": True}).encode("utf-8")
-        self._respond(200, body, extra={"traceparent": "00-%s-%s-01" % (trace_id, span_id)})
+                               "trace_context": True, "span_exported": True}).encode("utf-8")
+            self._respond(200, body, extra={"traceparent": "00-%s-%s-01" % (trace_id, span_id)})
+        finally:
+            _REQUEST_SLOTS.release()
 
     def do_POST(self):
-        self._reject(405, "method_not_allowed")
+        _bump("http_requests_total")
+        if not _REQUEST_SLOTS.acquire(blocking=False):
+            self.close_connection = True
+            self._reject(503, "request_capacity_exhausted")
+            return
+        try:
+            if self.path not in ("/khipu/sign", "/khipu/verify"):
+                self._reject(405, "method_not_allowed")
+                return
+
+            def read_json():
+                lengths = self.headers.get_all("Content-Length", [])
+                if len(lengths) != 1 or self.headers.get("Transfer-Encoding") is not None:
+                    raise ValueError("invalid request framing")
+                raw_length = lengths[0]
+                if not raw_length.isascii() or not raw_length.isdigit():
+                    raise ValueError("invalid content length")
+                length = int(raw_length, 10)
+                if length > 16384:
+                    raise OverflowError("body too large")
+                self.request.settimeout(10)
+                raw = self.rfile.read(length)
+                if len(raw) != length:
+                    raise ValueError("truncated request body")
+                if len(raw) > 16384:
+                    raise OverflowError("body too large")
+
+                def reject_constant(_value):
+                    raise ValueError("invalid JSON constant")
+
+                def unique_object(pairs):
+                    value = {}
+                    for key, item in pairs:
+                        if key in value:
+                            raise ValueError("duplicate JSON key")
+                        value[key] = item
+                    return value
+
+                return json.loads(
+                    raw.decode("utf-8"),
+                    strict=True,
+                    parse_constant=reject_constant,
+                    object_pairs_hook=unique_object,
+                )
+
+            try:
+                parsed = read_json()
+            except socket.timeout:
+                self.close_connection = True
+                self._reject(408, "request_timeout")
+                return
+            except OverflowError:
+                self.close_connection = True
+                self._reject(413, "body_too_large")
+                return
+            except (OSError, ValueError, RecursionError):
+                self.close_connection = True
+                self._reject(400, "invalid_json")
+                return
+
+            if self.path == "/khipu/sign":
+                if type(parsed) is not dict:
+                    self._reject(400, "invalid_json")
+                    return
+                _bump("sign_total")
+                if szl_dsse is None:
+                    self._respond(503, json.dumps({"ok": False, "reason": "signing_unavailable"}).encode("utf-8"))
+                    return
+                try:
+                    env = szl_dsse.sign_payload(parsed)
+                except Exception:
+                    env = None
+                if not isinstance(env, dict) or not env.get("signatures"):
+                    body = json.dumps(
+                        {"ok": False, "reason": "signing_unavailable"}
+                    ).encode("utf-8")
+                    self._respond(503, body)
+                    return
+                body = json.dumps({
+                    "ok": True,
+                    "organ": ORGAN,
+                    "envelope": env,
+                    "signed": bool(env.get("signatures")),
+                    "verify_at": "/khipu/verify",
+                    "pubkey_url": "/khipu/pubkey",
+                }).encode("utf-8")
+                self._respond(200, body)
+                return
+
+            _bump("verify_total")
+            if szl_dsse is None:
+                self._respond(503, json.dumps({"verified": False, "reason": "verifier_unavailable"}).encode("utf-8"))
+                return
+            if type(parsed) is not dict:
+                v = None
+            else:
+                try:
+                    v = szl_dsse.verify_envelope(parsed)
+                except Exception:
+                    v = None
+            if not isinstance(v, dict) or v.get("reason") == "malformed_envelope":
+                body = json.dumps(
+                    {"verified": False, "reason": "malformed_envelope"}
+                ).encode("utf-8")
+                self._respond(200, body)
+                return
+            verified = bool(v.get("verified"))
+            if verified:
+                _bump("verify_verified_total")
+            result = {"verified": verified, "organ": ORGAN}
+            for key in ("keyid_expected", "keyids_trusted"):
+                if key in v:
+                    result[key] = v[key]
+            self._respond(200, json.dumps(result).encode("utf-8"))
+        finally:
+            _REQUEST_SLOTS.release()
 
     def do_PUT(self):
         self._reject(405, "method_not_allowed")
