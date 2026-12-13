@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata in this file."
+title: "amaru"
+abstract: "Rebuilt SZL organ: bounded health endpoint with W3C trace echo and OTLP export (organ contract v2)"
+type: software
+authors:
+  - name: "SZL Holdings"
+repository-code: "https://github.com/szl-holdings/amaru"
+license: Apache-2.0
