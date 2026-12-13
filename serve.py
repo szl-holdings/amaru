@@ -161,7 +161,10 @@ class Handler(BaseHTTPRequestHandler):
     def _reject(self, code, reason):
         body = json.dumps({"schema": SCHEMA, "organ": ORGAN, "status": "error",
                            "reason": reason}).encode("utf-8")
-        self._respond(code, body)
+        # A rejected request may still have unread body bytes. Never reuse
+        # its HTTP/1.1 connection (RFC 9112 section 9.3).
+        self.close_connection = True
+        self._respond(code, body, extra={"Connection": "close"})
 
     def do_GET(self):
         _bump("http_requests_total")
