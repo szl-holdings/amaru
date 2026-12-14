@@ -35,9 +35,12 @@ class Collector(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length)
         Collector.captured.append(json.loads(body.decode("utf-8")))
+        body = b"{}"
         self.send_response(200)
-        self.send_header("Content-Length", "0")
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, fmt, *args):
         pass
@@ -173,6 +176,50 @@ class OrganContractTests(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertIsNone(headers.get("traceparent"))
         self.assertEqual(json.loads(body)["reason"], "trace_export_unavailable")
+
+    def test_collector_acknowledgement_contract(self):
+        class AckCollector(BaseHTTPRequestHandler):
+            code, body, content_type = 200, b"{}", "application/json"
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(type(self).code)
+                self.send_header("Content-Type", type(self).content_type)
+                self.send_header("Content-Length", str(len(type(self).body)))
+                self.end_headers()
+                self.wfile.write(type(self).body)
+
+            def log_message(self, fmt, *args):
+                pass
+
+        collector = ThreadingHTTPServer(("127.0.0.1", 0), AckCollector)
+        thread = threading.Thread(target=collector.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.dict(os.environ, {"OTEL_EXPORTER_OTLP_ENDPOINT":
+                    "http://127.0.0.1:%d" % collector.server_address[1]}):
+                cases = [
+                    (200, b"{}", "application/json", 200),
+                    (200, b'{"partialSuccess":{"rejectedSpans":"0","errorMessage":"warning"}}',
+                     "application/json", 200),
+                    (202, b"{}", "application/json", 503),
+                    (204, b"", "application/json", 503),
+                    (200, b'{"partialSuccess":{"rejectedSpans":"1"}}', "application/json", 503),
+                    (200, b'{"partial_success":{"rejected_spans":1}}', "application/json", 503),
+                    (200, b"not json", "application/json", 503),
+                    (200, b"{}", "text/html", 503),
+                    (200, b" " * 65537, "application/json", 503),
+                ]
+                for code, body, media, expected in cases:
+                    with self.subTest(code=code, length=len(body), expected=expected):
+                        AckCollector.code, AckCollector.body, AckCollector.content_type = code, body, media
+                        status, headers, _ = self.request(headers={"traceparent": TRACEPARENT})
+                        self.assertEqual(status, expected)
+                        self.assertEqual("traceparent" in headers, expected == 200)
+        finally:
+            collector.shutdown()
+            collector.server_close()
+            thread.join(timeout=3)
 
     def test_redirect_cannot_export_to_unreviewed_target(self):
         class Destination(BaseHTTPRequestHandler):

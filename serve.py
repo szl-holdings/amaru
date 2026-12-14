@@ -134,9 +134,29 @@ def export_span(trace_id, span_id, parent_span_id, started_ns, ended_ns):
         request = urllib.request.Request(url, data=body, method="POST",
                                          headers={"Content-Type": "application/json"})
         with _otlp_opener().open(request, timeout=MAX_EXPORT_SECONDS) as response:
-            if 200 <= response.status < 300:
+            # OTLP/HTTP JSON acknowledges acceptance only via HTTP 200
+            # and an ExportTraceServiceResponse, not arbitrary 2xx.
+            if response.status != 200:
+                return "OTLP_HTTP_ERROR"
+            if response.headers.get_content_type() != "application/json":
+                return "OTLP_ACK_INVALID"
+            limit = 64 * 1024
+            raw = response.read(limit + 1)
+            if len(raw) > limit:
+                return "OTLP_ACK_INVALID"
+            ack = json.loads(raw)
+            if not isinstance(ack, dict):
+                return "OTLP_ACK_INVALID"
+            partial = ack.get("partialSuccess", ack.get("partial_success", {}))
+            if not isinstance(partial, dict):
+                return "OTLP_ACK_INVALID"
+            rejected = partial.get("rejectedSpans", partial.get("rejected_spans", 0))
+            # ProtoJSON int64 values may be decimal strings.
+            if type(rejected) is int and rejected == 0:
                 return None
-            return "OTLP_HTTP_ERROR"
+            if isinstance(rejected, str) and rejected == "0":
+                return None
+            return "OTLP_SPAN_NOT_ACKNOWLEDGED"
     except Exception:
         return "OTLP_EXPORT_FAILED"
 
