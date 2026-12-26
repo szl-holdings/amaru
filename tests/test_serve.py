@@ -277,9 +277,29 @@ class OrganContractTests(unittest.TestCase):
                 thread.join(timeout=3)
 
     def test_unknown_route_404(self):
-        status, _, body = self.request(path="/")
+        status, _, body = self.request(path="/no-such-route")
         self.assertEqual(status, 404)
         self.assertEqual(json.loads(body)["reason"], "route_not_found")
+
+    def test_root_serves_organ_holo(self):
+        status, headers, body = self.request(path="/")
+        self.assertEqual(status, 200)
+        self.assertTrue(
+            headers.get("Content-Type", "").startswith("text/html")
+        )
+        self.assertIn(b"organ hologram", body)
+        self.assertIn("no-store", headers.get("Cache-Control", ""))
+        self.assertIn("default-src 'none'", headers.get("Content-Security-Policy", ""))
+
+    def test_root_holo_absent_falls_back_to_404(self):
+        original = serve._HOLO_HTML
+        try:
+            serve._HOLO_HTML = None
+            status, _, body = self.request(path="/")
+            self.assertEqual(status, 404)
+            self.assertEqual(json.loads(body)["reason"], "route_not_found")
+        finally:
+            serve._HOLO_HTML = original
 
     def test_post_rejected(self):
         status, _, body = self.request(method="POST")
