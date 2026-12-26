@@ -49,6 +49,18 @@ identity the szl-build-env supply-chain gate verifies.
 
 
 
+## Organ hologram (added 2026-12-26)
+
+- `GET /` serves a self-contained WebGL khipu hologram page (`holo.html`):
+  no external scripts, styles, fonts, or assets; the only network activity is
+  same-origin `/metrics` polling for live counters. All readiness-contract
+  routes are unchanged: `/healthz` still requires a valid W3C `traceparent`,
+  and `/khipu/sign`, `/khipu/verify`, `/khipu/pubkey`, `/metrics` behave
+  exactly as specified above.
+- If `holo.html` is absent at runtime, `GET /` fails closed to the previous
+  `404 route_not_found` behavior.
+
+
 ## What this is NOT
 
 - amaru is not a restoration: the historical source repository is unavailable, and this repository is a new, separately owned rebuild.

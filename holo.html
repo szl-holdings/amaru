@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>amaru — SZL organ hologram</title>
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; background: #04060a; overflow: hidden;
+    font-family: system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+  #gl.dragging { cursor: grabbing; }
+  .hud { position: fixed; color: #cfe3ff; text-shadow: 0 0 8px rgba(80,160,255,.35);
+    pointer-events: none; user-select: none; z-index: 2; }
+  #brand { top: 18px; left: 22px; }
+  #brand .szl { font-size: 11px; letter-spacing: .42em; color: #6ea8ff; text-transform: uppercase; }
+  #brand h1 { font-size: 30px; font-weight: 200; letter-spacing: .30em; color: #eaf2ff;
+    text-transform: uppercase; margin-top: 4px; }
+  #brand .sub { font-size: 11px; letter-spacing: .18em; color: #7f95b8; margin-top: 6px; }
+  #live { top: 20px; right: 22px; text-align: right; font-size: 11px; letter-spacing: .22em; }
+  #live .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    background: #58ffa3; box-shadow: 0 0 10px #58ffa3; margin-right: 7px; vertical-align: 1px; }
+  #live.demo .dot { background: #ffb454; box-shadow: 0 0 10px #ffb454; }
+  #live .t { color: #7f95b8; margin-top: 5px; letter-spacing: .12em; }
+  #legend { bottom: 20px; left: 22px; font-size: 11.5px; letter-spacing: .06em; line-height: 1.9; }
+  #legend .row { color: #9fb4d8; }
+  #legend .k { display: inline-block; width: 120px; color: #6ea8ff; letter-spacing: .14em; text-transform: uppercase; font-size: 10.5px; }
+  #legend .v { color: #eaf2ff; font-variant-numeric: tabular-nums; }
+  #contract { bottom: 20px; right: 22px; text-align: right; font-size: 10.5px;
+    letter-spacing: .16em; color: #7f95b8; text-transform: uppercase; line-height: 1.9; }
+  #contract .c { color: #9fb4d8; }
+  #veil { position: fixed; inset: 0; background:
+    repeating-linear-gradient(0deg, rgba(4,8,14,.22) 0 1px, transparent 1px 3px);
+    pointer-events: none; z-index: 1; mix-blend-mode: multiply; }
+  #hint { position: fixed; bottom: 92px; left: 50%; transform: translateX(-50%);
+    font-size: 10.5px; letter-spacing: .3em; color: #5c729a; text-transform: uppercase;
+    pointer-events: none; z-index: 2; transition: opacity 1s; }
+  @media (max-width: 720px) {
+    #brand h1 { font-size: 22px; } #legend .k { width: 92px; } #contract { display: none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="veil"></div>
+<div class="hud" id="brand">
+  <div class="szl">SZL Holdings</div>
+  <h1>amaru</h1>
+  <div class="sub">rebuilt organ v2 &middot; khipu hologram</div>
+</div>
+<div class="hud" id="live"><span class="dot"></span><span id="mode">LIVE</span><div class="t" id="clock"></div></div>
+<div class="hud" id="legend">
+  <div class="row"><span class="k">healthz</span><span class="v" id="v-req">—</span></div>
+  <div class="row"><span class="k">khipu sign</span><span class="v" id="v-sign">—</span></div>
+  <div class="row"><span class="k">khipu verify</span><span class="v" id="v-verify">—</span></div>
+  <div class="row"><span class="k">verified</span><span class="v" id="v-verified">—</span></div>
+</div>
+<div class="hud" id="contract">
+  receipt organ v2<br>
+  <span class="c">/healthz &middot; /khipu/sign &middot; /khipu/verify &middot; /metrics</span><br>
+  fail-closed &middot; signed &middot; provenance-governed
+</div>
+<div id="hint">drag to rotate &middot; scroll to zoom</div>
+<script>
+"use strict";
+(function () {
+  var ORGAN = "amaru".toLowerCase();
+  var canvas = document.getElementById("gl");
+  var gl = canvas.getContext("webgl", { antialias: true, alpha: false }) ||
+           canvas.getContext("experimental-webgl");
+  if (!gl) { document.getElementById("hint").textContent = "webgl unavailable"; return; }
+
+  /* ---------- live counters (same-origin /metrics; graceful demo fallback) ---------- */
+  var counters = { req: 128, sign: 64, verify: 64, verified: 63 };
+  var live = false;
+  function fmt(n) { return n.toLocaleString("en-US"); }
+  function paint() {
+    document.getElementById("v-req").textContent = fmt(counters.req);
+    document.getElementById("v-sign").textContent = fmt(counters.sign);
+    document.getElementById("v-verify").textContent = fmt(counters.verify);
+    document.getElementById("v-verified").textContent = fmt(counters.verified);
+    document.getElementById("mode").textContent = live ? "LIVE" : "DEMO";
+    document.getElementById("live").className = live ? "hud" : "hud demo";
+  }
+  function fetchCounters() {
+    fetch("/metrics", { cache: "no-store" }).then(function (r) {
+      if (!r.ok) throw new Error("metrics " + r.status);
+      return r.text();
+    }).then(function (text) {
+      var seen = {};
+      var re = /^szl_[a-z_]+\s+([0-9]+)\s*$/gm, m;
+      while ((m = re.exec(text)) !== null) { seen[m[0].split(/\s+/)[0]] = parseInt(m[1], 10); }
+      if (!("szl_http_requests_total" in seen)) throw new Error("schema");
+      counters.req = seen.szl_http_requests_total || 0;
+      counters.sign = seen.szl_khipu_sign_total || 0;
+      counters.verify = seen.szl_khipu_verify_total || 0;
+      counters.verified = seen.szl_khipu_verify_verified_total || 0;
+      live = true; paint();
+    }).catch(function () { live = false; paint(); });
+  }
+  fetchCounters(); setInterval(fetchCounters, 15000);
+  setInterval(function () {
+    document.getElementById("clock").textContent = new Date().toISOString().replace("T", " ").replace("Z", " UTC");
+  }, 500);
+
+  /* ---------- geometry: a living khipu ---------- */
+  var BRANCHES = [
+    { name: "healthz",  color: [0.36, 0.78, 1.00], base: -1.9, count: 7 },
+    { name: "sign",     color: [1.00, 0.62, 0.28], base: -0.63, count: 8 },
+    { name: "verify",   color: [0.55, 1.00, 0.64], base: 0.63, count: 8 },
+    { name: "metrics",  color: [0.88, 0.52, 1.00], base: 1.9, count: 7 }
+  ];
+  var KNOTS = [], THREADS = [];
+  var MAIN_TOP = 2.35, MAIN_BOTTOM = -2.45;
+
+  THREADS.push(MAIN_TOP, 0, 0, MAIN_BOTTOM, 0, 0); // the main cord
+  var crown = [];
+  for (var i = 0; i <= 24; i++) crown.push(MAIN_TOP, (i / 24 - 0.5) * 0.9, 0);
+  for (var s = 0; s < 24; s++) THREADS.push(crown[s*3], crown[s*3+1], crown[s*3+2], crown[s*3+3], crown[s*3+4], crown[s*3+5]);
+
+  BRANCHES.forEach(function (b, bi) {
+    var y0 = 1.15, drop = 2.9, spread = b.base * 0.62;
+    var prev = null;
+    for (var j = 0; j <= 26; j++) {
+      var t = j / 26;
+      var x = spread * t + Math.sin(t * Math.PI) * 0.12 * Math.sin(bi * 2.1);
+      var y = y0 - drop * t * t;
+      var z = Math.sin(t * 3.1 + bi * 1.7) * 0.28 * Math.sin(t * Math.PI);
+      if (prev) THREADS.push(prev[0], prev[1], prev[2], x, y, z);
+      prev = [x, y, z];
+    }
+    var knots = b.count;
+    for (var k = 1; k <= knots; k++) {
+      var tk = 0.30 + 0.62 * (k / knots);
+      var px = spread * tk + Math.sin(tk * Math.PI) * 0.12 * Math.sin(bi * 2.1);
+      var py = y0 - drop * tk * tk;
+      var pz = Math.sin(tk * 3.1 + bi * 1.7) * 0.28 * Math.sin(tk * Math.PI);
+      KNOTS.push({ x: px, y: py, z: pz, branch: bi, seq: k, color: b.color, seed: bi * 31 + k });
+    }
+  });
+  var NEEDLE = { x: 0, y: MAIN_BOTTOM, z: 0 };
+  KNOTS.push({ x: NEEDLE.x, y: NEEDLE.y, z: NEEDLE.z, branch: -1, seq: 0, color: [0.95, 0.97, 1.0], seed: 99 });
+
+  /* ---------- shaders ---------- */
+  var VS_POINT = [
+    "attribute vec3 aPos;",
+    "attribute float aSize;",
+    "attribute vec3 aColor;",
+    "uniform mat4 uProj, uView, uModel;",
+    "uniform float uTime, uPulse, uReqNorm, uSignNorm, uVerifyNorm, uVerifiedNorm;",
+    "varying vec3 vColor;",
+    "varying float vGlow;",
+    "void main() {",
+    "  float pulse = 0.75 + 0.25 * sin(uTime * 2.0 + aPos.y * 3.0 + aPos.x * 5.0);",
+    "  float env = 1.0;",
+    "  if (aColor.r > 0.9 && aColor.g > 0.9) { env = uReqNorm; }",
+    "  else if (aColor.g > 0.9 && aColor.r > 0.9) { }",
+    "  else if (aColor.r > 0.9) { env = uSignNorm; }",
+    "  else if (aColor.g > 0.9) { env = uVerifyNorm; }",
+    "  else { env = 0.5 + 0.5 * uVerifiedNorm; }",
+    "  vec4 world = uModel * vec4(aPos, 1.0);",
+    "  gl_Position = uProj * uView * world;",
+    "  float size = aSize * pulse * (0.85 + 0.35 * env) * (1.0 + 0.35 * uPulse);",
+    "  gl_PointSize = size * (300.0 / gl_Position.w);",
+    "  vColor = aColor;",
+    "  vGlow = pulse;",
+    "}"
+  ].join("\n");
+  var FS_POINT = [
+    "precision mediump float;",
+    "varying vec3 vColor;",
+    "varying float vGlow;",
+    "void main() {",
+    "  vec2 c = gl_PointCoord * 2.0 - 1.0;",
+    "  float r = dot(c, c);",
+    "  if (r > 1.0) discard;",
+    "  float core = exp(-r * 9.0);",
+    "  float halo = exp(-r * 2.6) * 0.55;",
+    "  float a = core + halo * vGlow;",
+    "  gl_FragColor = vec4(vColor * a * 1.6, a);",
+    "}"
+  ].join("\n");
+  var VS_LINE = [
+    "attribute vec3 aPos;",
+    "uniform mat4 uProj, uView, uModel;",
+    "void main() { gl_Position = uProj * uView * uModel * vec4(aPos, 1.0); }"
+  ].join("\n");
+  var FS_LINE = [
+    "precision mediump float;",
+    "uniform float uFade;",
+    "void main() { gl_FragColor = vec4(0.36, 0.62, 1.0, uFade); }"
+  ].join("\n");
+
+  function sh(type, src) {
+    var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  function prog(vs, fs) {
+    var p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return p;
+  }
+  var pPoints = prog(VS_POINT, FS_POINT), pLines = prog(VS_LINE, FS_LINE);
+
+  /* buffers */
+  var knotPos = new Float32Array(KNOTS.length * 3), knotSize = new Float32Array(KNOTS.length),
+      knotColor = new Float32Array(KNOTS.length * 3);
+  KNOTS.forEach(function (k, i) {
+    knotPos[i*3] = k.x; knotPos[i*3+1] = k.y; knotPos[i*3+2] = k.z;
+    knotSize[i] = k.branch === -1 ? 9.0 : 4.5 + 5.5 * (k.seq / 9) + (k.seed % 7) * 0.35;
+    knotColor[i*3] = k.color[0]; knotColor[i*3+1] = k.color[1]; knotColor[i*3+2] = k.color[2];
+  });
+  function buf(data, elem) {
+    var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    var loc = gl.getAttribLocation(elem === "p" ? pPoints : pLines, "aPos");
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+    return b;
+  }
+  buf(knotPos, "p");
+  var bSize = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bSize);
+  gl.bufferData(gl.ARRAY_BUFFER, knotSize, gl.STATIC_DRAW);
+  var bColor = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bColor);
+  gl.bufferData(gl.ARRAY_BUFFER, knotColor, gl.STATIC_DRAW);
+  buf(new Float32Array(THREADS), "l");
+
+  var U = {
+    proj: gl.getUniformLocation(pPoints, "uProj"), view: gl.getUniformLocation(pPoints, "uView"),
+    model: gl.getUniformLocation(pPoints, "uModel"), time: gl.getUniformLocation(pPoints, "uTime"),
+    pulse: gl.getUniformLocation(pPoints, "uPulse"),
+    req: gl.getUniformLocation(pPoints, "uReqNorm"), sign: gl.getUniformLocation(pPoints, "uSignNorm"),
+    verify: gl.getUniformLocation(pPoints, "uVerifyNorm"), verified: gl.getUniformLocation(pPoints, "uVerifiedNorm")
+  };
+  var UL = {
+    proj: gl.getUniformLocation(pLines, "uProj"), view: gl.getUniformLocation(pLines, "uView"),
+    model: gl.getUniformLocation(pLines, "uModel"), fade: gl.getUniformLocation(pLines, "uFade")
+  };
+
+  /* ---------- matrices (column-major) ---------- */
+  function perspective(fov, aspect, near, far) {
+    var f = 1 / Math.tan(fov / 2), nf = 1 / (near - far);
+    return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0];
+  }
+  function rotY(a) { var c = Math.cos(a), s = Math.sin(a);
+    return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]; }
+  function rotX(a) { var c = Math.cos(a), s = Math.sin(a);
+    return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]; }
+
+  /* ---------- camera ---------- */
+  var rotV = 0.0031, rotH = 0, velH = 0.0031, velV = 0, zoom = 7.2, zoomT = 7.2;
+  var dragging = false, lastX = 0, lastY = 0, idle = 0;
+  canvas.addEventListener("pointerdown", function (e) {
+    dragging = true; canvas.classList.add("dragging"); lastX = e.clientX; lastY = e.clientY; idle = 0;
+    document.getElementById("hint").style.opacity = 0;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener("pointermove", function (e) {
+    if (!dragging) return;
+    velH = (e.clientX - lastX) * 0.0042; velV = (e.clientY - lastY) * 0.0032;
+    rotH += velH; rotV += velV; rotV = Math.max(-1.25, Math.min(1.25, rotV));
+    lastX = e.clientX; lastY = e.clientY; idle = 0;
+  });
+  function endDrag() { dragging = false; canvas.classList.remove("dragging"); }
+  canvas.addEventListener("pointerup", endDrag);
+  canvas.addEventListener("pointercancel", endDrag);
+  canvas.addEventListener("wheel", function (e) {
+    zoomT = Math.max(4.2, Math.min(13.5, zoomT + (e.deltaY > 0 ? 0.55 : -0.55))); idle = 0;
+  }, { passive: true });
+
+  /* ---------- resize ---------- */
+  function resize() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(canvas.clientWidth * dpr);
+    canvas.height = Math.floor(canvas.clientHeight * dpr);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+  window.addEventListener("resize", resize); resize();
+
+  /* ---------- render loop ---------- */
+  var t0 = performance.now();
+  function norm(v, span) { return Math.max(0.06, Math.min(1, Math.log10(1 + v) / Math.log10(1 + span))); }
+  function frame(now) {
+    var t = (now - t0) / 1000;
+    if (!dragging) { velH *= 0.985; velV *= 0.985; rotH += velH; rotV += velV; idle += 1; }
+    if (idle > 240) velH += (0.0031 - velH) * 0.01; // gently resume auto-rotation
+    rotV = Math.max(-1.25, Math.min(1.25, rotV));
+    zoom += (zoomT - zoom) * 0.08;
+
+    var aspect = canvas.width / canvas.height;
+    var proj = perspective(0.9, aspect, 0.1, 60);
+    var model = rotY(rotH);
+    var rm = rotX(rotV);
+    var view = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -zoom, 1];
+    // view = rotX * translate
+    view = mul(rm, view);
+
+    gl.clearColor(0.012, 0.019, 0.033, 1);
+    gl.enable(gl.BLEND);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    /* threads */
+    gl.useProgram(pLines);
+    gl.uniformMatrix4fv(UL.proj, false, proj); gl.uniformMatrix4fv(UL.view, false, view);
+    gl.uniformMatrix4fv(UL.model, false, model);
+    gl.uniform1f(UL.fade, 0.34 + 0.10 * Math.sin(t * 1.3));
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    gl.drawArrays(gl.LINES, 0, THREADS.length / 3);
+
+    /* knots */
+    gl.useProgram(pPoints);
+    gl.uniformMatrix4fv(U.proj, false, proj); gl.uniformMatrix4fv(U.view, false, view);
+    gl.uniformMatrix4fv(U.model, false, model);
+    gl.uniform1f(U.time, t);
+    gl.uniform1f(U.pulse, 0.5 + 0.5 * Math.sin(t * 1.15));
+    gl.uniform1f(U.req, norm(counters.req, 100000));
+    gl.uniform1f(U.sign, norm(counters.sign, 100000));
+    gl.uniform1f(U.verify, norm(counters.verify, 100000));
+    gl.uniform1f(U.verified, norm(counters.verified, 100000));
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.drawArrays(gl.POINTS, 0, KNOTS.length);
+
+    requestAnimationFrame(frame);
+  }
+  function mul(a, b) { // 4x4 column-major multiply
+    var o = new Array(16);
+    for (var c = 0; c < 4; c++) for (var r = 0; r < 4; r++) {
+      o[c*4+r] = a[r] * b[c*4] + a[4+r] * b[c*4+1] + a[8+r] * b[c*4+2] + a[12+r] * b[c*4+3];
+    }
+    return o;
+  }
+  requestAnimationFrame(frame);
+  paint();
+})();
+</script>
+</body>
+</html>

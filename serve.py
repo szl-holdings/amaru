@@ -48,6 +48,13 @@ _COUNTERS_LOCK = Lock()
 _REQUEST_SLOTS = BoundedSemaphore(64)
 _PROCESS_START = time.time()
 
+_HOLO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "holo.html")
+try:
+    with open(_HOLO_PATH, "rb") as _holo_file:
+        _HOLO_HTML = _holo_file.read()
+except OSError:
+    _HOLO_HTML = None
+
 
 def _bump(key):
     with _COUNTERS_LOCK:
@@ -201,6 +208,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
 
+            if self.path in ("", "/") and _HOLO_HTML is not None:
+                body = _HOLO_HTML
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'none'; script-src 'unsafe-inline'; "
+                    "style-src 'unsafe-inline'; img-src 'self' data:; "
+                    "connect-src 'self'",
+                )
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path == "/khipu/pubkey":
                 try:
                     public_key = szl_dsse.active_public_key_pem()
