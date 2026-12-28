@@ -7,17 +7,21 @@ and this repository is a new, separately owned rebuild - not a restoration.
 
 ## Scope and data boundary
 
-amaru is a rebuilt SZL five-space organ for the szl-build-env five-organ acceptance stack. No clinical or patient-data policy is stated; non-clinical status and any PHI or patient-data restrictions are UNKNOWN. OTLP span export is admitted only to loopback or cluster-local (`*.svc`, `*.svc.cluster.local`) destinations configured via `SZL_OTLP_ENDPOINT`; no other egress exists in the service.
+amaru is a rebuilt SZL five-space organ for the szl-build-env five-organ acceptance stack. No clinical or patient-data policy is stated; non-clinical status and any PHI or patient-data restrictions are UNKNOWN. OTLP span export is admitted only to loopback or cluster-local (`*.svc`, `*.svc.cluster.local`) destinations configured through the endpoint variables below. No other egress exists in the service.
 
 ## Contract
 
-- `GET /healthz` only. Requires a valid W3C `traceparent` request header,
-  echoes exactly one `traceparent` response header with the same trace id, a
-  fresh sampled span id, and exports one honest OTLP/HTTP span
-  (`service.name=amaru`) for the request actually served.
-- Fail-closed OTLP endpoint policy: span export is admitted only to loopback or
-  cluster-local (`*.svc`, `*.svc.cluster.local`) destinations configured via
-  `SZL_OTLP_ENDPOINT`. No other egress exists in this service.
+- A plain `GET /healthz` checks process reachability. HTTP 200 with
+  `trace_context: false` carries no span acknowledgment.
+- For a tracing check, send one sampled W3C `traceparent` with fresh, nonzero
+  trace and parent span IDs. Invalid or duplicate headers return HTTP 400.
+  Require HTTP 200, `trace_context: true`, `span_exported: true` and one
+  response `traceparent` with the same trace ID and a new sampled span ID.
+  A failed export returns HTTP 503 with `trace_export_unavailable` and no
+  successful trace acknowledgment. Check the collector and its acknowledgment
+  before retrying. A plain health check cannot clear this failure.
+- The exporter accepts only loopback or cluster-local destinations
+  (`*.svc` or `*.svc.cluster.local`). Keep the collector within this boundary.
 - Stdlib plus pinned `cryptography==50.0.2` and vendored `szl_dsse` receipt-signing modules.
 
 ## Configuration
@@ -25,7 +29,8 @@ amaru is a rebuilt SZL five-space organ for the szl-build-env five-organ accepta
 | Variable | Meaning |
 |---|---|
 | `PORT` | Listen port (default 7860) |
-| `SZL_OTLP_ENDPOINT` | OTLP/HTTP base URL, e.g. `http://opentelemetry-collector.szl.svc:4318` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Preferred OTLP/HTTP base URL, for example `http://opentelemetry-collector.szl.svc:4318`. The exporter appends `/v1/traces`. |
+| `SZL_OTLP_ENDPOINT` | Used only if the preferred variable is absent or empty. |
 
 ## Tests
 
@@ -54,9 +59,8 @@ identity the szl-build-env supply-chain gate verifies.
 - `GET /` serves a self-contained WebGL khipu hologram page (`holo.html`):
   no external scripts, styles, fonts, or assets; the only network activity is
   same-origin `/metrics` polling for live counters. All readiness-contract
-  routes are unchanged: `/healthz` still requires a valid W3C `traceparent`,
-  and `/khipu/sign`, `/khipu/verify`, `/khipu/pubkey`, `/metrics` behave
-  exactly as specified above.
+  routes keep the behavior described above, including separate plain and
+  traced health checks.
 - If `holo.html` is absent at runtime, `GET /` fails closed to the previous
   `404 route_not_found` behavior.
 
